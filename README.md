@@ -4,12 +4,7 @@ Claude Code status line showing model, context tokens, session cost, directory, 
 
 Based on [nilbuild/claude-statusline](https://github.com/nilbuild/claude-statusline) by Kamran Ahmed (MIT), with data fixes and a few changes.
 
-```
-Opus 5.5 │ ● 203k/1M (~$1.23) │ my-project/src (main*) │ ⏱ 12m │ ▮▮▮▮ xhigh
-
-current ●●●●○○○○○○  40% ⟳ 2:26am · 1h 12m
-weekly  ●○○○○○○○○○   8% ⟳ nov 3, 3:00pm · 3d 4h
-```
+![claude-statusline in Claude Code](assets/statusline.png)
 
 ## Install
 

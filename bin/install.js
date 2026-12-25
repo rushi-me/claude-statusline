@@ -4,7 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-const CLAUDE_DIR = path.join(os.homedir(), ".claude");
+const DEFAULT_DIR = path.join(os.homedir(), ".claude");
+const CLAUDE_DIR = path.resolve(process.env.CLAUDE_CONFIG_DIR || DEFAULT_DIR);
 const SETTINGS_FILE = path.join(CLAUDE_DIR, "settings.json");
 const STATUSLINE_DEST = path.join(CLAUDE_DIR, "statusline.sh");
 const STATUSLINE_SRC = path.resolve(__dirname, "statusline.sh");
@@ -16,7 +17,10 @@ const LEGACY_BACKUP = STATUSLINE_DEST + ".bak";
 
 const STATUSLINE_CONFIG = {
   type: "command",
-  command: 'bash "$HOME/.claude/statusline.sh"',
+  command:
+    CLAUDE_DIR === DEFAULT_DIR
+      ? 'bash "$HOME/.claude/statusline.sh"'
+      : `bash '${STATUSLINE_DEST.replace(/'/g, `'\\''`)}'`,
   // Re-run every second (minimum allowed) so the token spinner animates.
   refreshInterval: 1,
 };
@@ -101,10 +105,20 @@ function readJson(file) {
 }
 
 // Write via a temp file + rename so an interrupted run can't leave half a file.
+// Follows a symlinked settings.json (dotfiles setups) and keeps the file's mode.
 function writeJson(file, data) {
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  let target = file;
+  let mode = 0o600;
+  try {
+    target = fs.realpathSync(file);
+    mode = fs.statSync(target).mode & 0o777;
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+  const tmp = `${target}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode });
+  fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, target);
 }
 
 function readSettings() {

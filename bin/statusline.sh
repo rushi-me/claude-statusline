@@ -48,6 +48,41 @@ set_bar() {
     bar="${pct_color}${filled_str}${dim}${empty_str}${reset}"
 }
 
+# Sets abs_path to a clean absolute path, like path.resolve in install.js: "." and ".."
+# are worked out from the text alone, so symlinks are not followed.
+set_abs_path() {
+    local full=$1 part IFS=/
+    # A relative path starts from the physical current folder, as in Node.
+    [[ "$full" == /* ]] || { cd -P . 2>/dev/null; full="$PWD/$full"; }
+    abs_path=""
+    for part in $full; do  # splits on "/" only; set -f keeps * and ? literal
+        case "$part" in
+            ""|.) ;;
+            ..) abs_path="${abs_path%/*}" ;;
+            *) abs_path+="/$part" ;;
+        esac
+    done
+    abs_path="${abs_path:-/}"
+}
+
+# ── Config folder ───────────────────────────────────────
+# Worked out once, before any cd, so a relative CLAUDE_CONFIG_DIR means one place.
+# A custom folder can be another account: usage_key keeps its usage data apart and
+# stops the default account's keychain entry being read for it. The folder need not
+# exist: its files are then just not found.
+config_dir="$HOME/.claude"
+usage_key=""
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+    set_abs_path "$config_dir"
+    default_dir="$abs_path"
+    set_abs_path "$CLAUDE_CONFIG_DIR"
+    if [ "$abs_path" != "$default_dir" ]; then
+        config_dir="$abs_path"
+        usage_key=$(printf '%s' "$config_dir" | cksum)
+        usage_key="-${usage_key%% *}"
+    fi
+fi
+
 # ── Shared jq helpers (formatting happens in jq, not date/awk/sed) ──
 jq_defs='
 def num: if type == "number" then . elif type == "string" then (tonumber? // null) else null end;
@@ -113,7 +148,7 @@ eval "$(printf '%s' "$input" | jq -r "$jq_defs"'
 ' 2>/dev/null)"
 
 if [ -z "$effort" ]; then
-    settings_path="$HOME/.claude/settings.json"
+    settings_path="$config_dir/settings.json"
     [ -f "$settings_path" ] && effort=$(jq -r '.effortLevel // empty' "$settings_path" 2>/dev/null)
 fi
 
@@ -278,10 +313,10 @@ if [ "$effort_cells" -gt 0 ]; then
 fi
 
 # ── Fallback: API call (cached) ────────────────────────
-cache_file="/tmp/claude/statusline-usage-cache.json"
+cache_file="/tmp/claude/statusline-usage-cache${usage_key}.json"
 # Touched on every refresh attempt, successful or not. Throttling on the attempt
 # (not the cache) stops a failing API from being retried on every 1s render.
-attempt_file="/tmp/claude/statusline-usage-attempt"
+attempt_file="/tmp/claude/statusline-usage-attempt${usage_key}"
 cache_max_age=60
 [ -d /tmp/claude ] || mkdir -p /tmp/claude
 
@@ -296,15 +331,15 @@ if $needs_refresh; then
     token=""
     if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
         token="$CLAUDE_CODE_OAUTH_TOKEN"
-    elif command -v security >/dev/null 2>&1; then
+    elif [ -z "$usage_key" ] && command -v security >/dev/null 2>&1; then
         blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null)
         [ -n "$blob" ] && token=$(printf '%s' "$blob" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
     fi
     if [ -z "$token" ] || [ "$token" = "null" ]; then
-        creds_file="${HOME}/.claude/.credentials.json"
+        creds_file="${config_dir}/.credentials.json"
         [ -f "$creds_file" ] && token=$(jq -r '.claudeAiOauth.accessToken // empty' "$creds_file" 2>/dev/null)
     fi
-    if { [ -z "$token" ] || [ "$token" = "null" ]; } && command -v secret-tool >/dev/null 2>&1; then
+    if { [ -z "$token" ] || [ "$token" = "null" ]; } && [ -z "$usage_key" ] && command -v secret-tool >/dev/null 2>&1; then
         blob=$(timeout 2 secret-tool lookup service "Claude Code-credentials" 2>/dev/null)
         [ -n "$blob" ] && token=$(printf '%s' "$blob" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
     fi

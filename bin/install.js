@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const crypto = require("crypto");
 
 const DEFAULT_DIR = path.join(os.homedir(), ".claude");
 const CLAUDE_DIR = path.resolve(process.env.CLAUDE_CONFIG_DIR || DEFAULT_DIR);
@@ -84,9 +85,16 @@ function sameContent(a, b) {
 // Scripts from this package carry this marker on line 2 (v1.1.0+).
 const SCRIPT_MARKER = "# claude-statusline (https://github.com/rushi-me/claude-statusline)";
 
+// v1.0.0 had no marker, so it is known by its content.
+const V1_0_0_SHA256 = "73c075348416be8779b017d6824a8d6d9d35c3ec32d97c483b5ef2a9467ef91e";
+
 function isOurScript(file) {
   try {
-    return fs.readFileSync(file, "utf-8").split("\n", 3).includes(SCRIPT_MARKER);
+    const text = fs.readFileSync(file);
+    return (
+      text.toString("utf-8").split("\n", 3).includes(SCRIPT_MARKER) ||
+      crypto.createHash("sha256").update(text).digest("hex") === V1_0_0_SHA256
+    );
   } catch {
     return false;
   }
@@ -105,28 +113,54 @@ function readJson(file) {
 }
 
 // Write via a temp file + rename so an interrupted run can't leave half a file.
-// Follows a symlinked settings.json (dotfiles setups) and keeps the file's mode.
+// Follows a symlinked settings.json (dotfiles setups), even to a file that doesn't
+// exist yet, and keeps the file's mode and indentation.
 function writeJson(file, data) {
   let target = file;
   let mode = 0o600;
+  let indent = 2;
   try {
     target = fs.realpathSync(file);
     mode = fs.statSync(target).mode & 0o777;
+    const m = fs.readFileSync(target, "utf-8").match(/^\s*\{\r?\n([ \t]+)"/);
+    if (m) indent = m[1];
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
+    try {
+      target = path.resolve(path.dirname(file), fs.readlinkSync(file));
+    } catch {}
   }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = `${target}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode });
+  fs.writeFileSync(tmp, JSON.stringify(data, null, indent) + "\n", { mode });
   fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, target);
 }
 
 function readSettings() {
   if (!fs.existsSync(SETTINGS_FILE)) return {};
+  let settings;
   try {
-    return readJson(SETTINGS_FILE);
-  } catch {
-    fail(`Could not parse ${tilde(SETTINGS_FILE)}; fix it manually`);
+    settings = readJson(SETTINGS_FILE);
+  } catch {}
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    fail(`${tilde(SETTINGS_FILE)} is not a valid JSON object; fix it and try again. Nothing was changed.`);
+    process.exit(1);
+  }
+  return settings;
+}
+
+// Stops before anything is changed when settings.json can't be written, such as one
+// managed by Nix or home-manager. The folder matters too, as writes go via a temp file.
+function checkWritable() {
+  let target = SETTINGS_FILE;
+  try {
+    target = fs.realpathSync(SETTINGS_FILE);
+    fs.accessSync(target, fs.constants.W_OK);
+    fs.accessSync(path.dirname(target), fs.constants.W_OK);
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    fail(`${tilde(target)} can't be written (${e.code}). If another tool manages it, change statusLine there. Nothing was changed.`);
     process.exit(1);
   }
 }
@@ -170,6 +204,13 @@ function uninstall() {
     warn(`Original backup ${tilde(original)} is missing; cannot restore it`);
     original = null;
   }
+
+  if (!manifest && !legacy && fs.existsSync(STATUSLINE_DEST) && !isOurScript(STATUSLINE_DEST)) {
+    warn(`${tilde(STATUSLINE_DEST)} was not installed by this package; left it and settings.json as they are`);
+    console.log();
+    return;
+  }
+  if (isOurCommand(settings.statusLine)) checkWritable();
 
   // Keep the current script (it may have local edits) before replacing or removing it.
   if (fs.existsSync(STATUSLINE_DEST)) {
@@ -244,6 +285,7 @@ function install() {
 
   // Parse settings before touching any file, so a broken settings.json aborts cleanly.
   const settings = readSettings();
+  if (!isOurCommand(settings.statusLine) || settings.statusLine.refreshInterval === undefined) checkWritable();
   let manifest = readManifest();
 
   if (!manifest) {
@@ -313,8 +355,28 @@ function install() {
   console.log();
 }
 
-if (process.argv.includes("--uninstall")) {
-  uninstall();
-} else {
-  install();
+const VERSION = require("../package.json").version;
+const HELP = `claude-statusline ${VERSION}
+
+Usage: npx @rushi-me/claude-statusline [command]
+
+  install     Install or upgrade (default)
+  uninstall   Restore what was there before
+  help, version
+
+Commands also work with dashes, such as --uninstall.`;
+
+const COMMANDS = {
+  install,
+  uninstall,
+  help: () => console.log(HELP),
+  version: () => console.log(VERSION),
+};
+const ALIASES = { "-h": "help", "-v": "version" };
+const arg = process.argv[2] ?? "install";
+const command = ALIASES[arg] ?? arg.replace(/^--/, "");
+if (!Object.hasOwn(COMMANDS, command) || process.argv.length > 3) {
+  console.error(HELP);
+  process.exit(1);
 }
+COMMANDS[command]();

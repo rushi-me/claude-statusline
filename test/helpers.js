@@ -63,4 +63,4 @@ function makeHome(t) {
 
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
-module.exports = { run, makeHome, plain };
+module.exports = { BIN, run, makeHome, plain };

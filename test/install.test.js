@@ -1,7 +1,34 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const { makeHome } = require("./helpers");
+const path = require("path");
+const { BIN, makeHome, run } = require("./helpers");
+
+// Runs the installer in a real terminal that answers the background query with `color`.
+const PTY = `
+import os, pty, sys
+color, argv = sys.argv[1], sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+out = b""
+answered = not color
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    out += data
+    if not answered and b"\\x1b]11;?" in out:
+        answered = True
+        os.write(fd, ("\\x1b]11;" + color + "\\x1b\\\\").encode())
+sys.stdout.write(out.decode())
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+const inTerminal = (h, color, ...args) =>
+  run("python3", ["-c", PTY, color, process.execPath, path.join(BIN, "install.js"), ...args], { env: h.env });
 
 const S = ".claude/settings.json";
 const SCRIPT = ".claude/statusline.sh";
@@ -88,6 +115,42 @@ describe("installer", { concurrency: 6 }, () => {
     await h.installer();
     assert.ok(fs.lstatSync(h.file(S)).isSymbolicLink());
     assert.ok(JSON.parse(h.read("dotfiles/settings.json")).statusLine);
+  });
+
+  test("install saves the terminal's background, and an upgrade keeps it", async (t) => {
+    const h = makeHome(t);
+    const T = ".claude/statusline-theme";
+    const r = await inTerminal(h, "rgb:ffff/ffff/ffff");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(h.read(T), "light\n");
+    await inTerminal(h, "rgb:0000/0000/0000");
+    assert.equal(h.read(T), "light\n");
+    await inTerminal(h, "rgb:1e/1e/2e", "theme");
+    assert.equal(h.read(T), "dark\n");
+    await h.installer("uninstall");
+    assert.equal(h.exists(T), false);
+  });
+
+  test("theme: set by hand, or back to following /theme", async (t) => {
+    const h = makeHome(t);
+    const T = ".claude/statusline-theme";
+    assert.equal((await h.installer("theme", "light")).status, 1);
+    await h.installer();
+    assert.equal(h.exists(T), false);
+    assert.equal((await h.installer("theme", "light")).status, 0);
+    assert.equal(h.read(T), "light\n");
+    await h.installer("theme", "auto");
+    assert.equal(h.exists(T), false);
+    assert.equal((await h.installer("theme", "blue")).status, 1);
+    assert.match((await h.installer("theme")).stderr, /didn't report its background/);
+  });
+
+  test("a terminal that doesn't answer doesn't block the install", async (t) => {
+    const h = makeHome(t);
+    const r = await inTerminal(h, "");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(h.exists(".claude/statusline-theme"), false);
+    assert.ok(h.exists(SCRIPT));
   });
 
   test("CLAUDE_CONFIG_DIR: installs there and runs", async (t) => {

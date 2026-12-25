@@ -39,7 +39,17 @@ Saves the current script as `statusline-<time>-uninstalled.sh`, then restores yo
 
 ## Theme
 
-Colors follow the theme you picked with `/theme`: light, dark, or a custom theme's base. With `auto`, the status line uses `COLORFGBG` if your terminal sets it, otherwise the macOS appearance, otherwise dark. A script can't see the terminal's real background, so if `auto` guesses wrong, set `CLAUDE_STATUSLINE_THEME` to `light` or `dark` in your shell or in `env` in `settings.json`.
+There are two sets of colors, for light and dark backgrounds. The installer asks your terminal for its background and saves the match. If you change your terminal's colors later:
+
+```bash
+npx @rushi-me/claude-statusline theme         # ask the terminal again
+npx @rushi-me/claude-statusline theme light   # or dark
+npx @rushi-me/claude-statusline theme auto    # follow Claude Code's /theme
+```
+
+Changes show at the next refresh. The status line itself can't see the background, because Claude Code runs it without access to the terminal, so it won't switch by itself when your terminal does.
+
+If the terminal doesn't answer, colors follow `/theme`. When that is `auto`, they follow `COLORFGBG` if your terminal sets it, otherwise the macOS appearance, otherwise dark. To use different colors in one terminal, set `CLAUDE_STATUSLINE_THEME` to `light` or `dark` there.
 
 ## Requirements
 
@@ -59,7 +69,7 @@ Colors follow the theme you picked with `/theme`: light, dark, or a custom theme
 - Context widget shows tokens used / window size plus estimated session cost (`● 203k/1M (~$1.23)`) instead of a percentage. Colour still reflects fill level. The circle blinks between empty and filled (`○ ●`), one frame per second.
 - Shows a `spend` bar when running behind a Claude apps gateway with a spend limit (`rate_limits.spend_limit`).
 
-- Colors for light and dark themes, following Claude Code's `/theme` (see [Theme](#theme)).
+- Colors for light and dark themes, matched to your terminal's background (see [Theme](#theme)).
 - Shows the weekly limit for a single model, such as Fable, when your plan has one.
 
 **Installer**

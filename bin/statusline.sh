@@ -156,10 +156,12 @@ if [ ! -d "$cache_dir" ] || [ -L "$cache_dir" ] || [ ! -O "$cache_dir" ] || [ ! 
 fi
 
 # ── Colors ──────────────────────────────────────────────
-# Follows Claude Code's own theme setting. "auto" there means the terminal's background,
-# which a script can't ask for, so use the nearest signs of it: COLORFGBG where the
-# terminal sets it, else the macOS appearance (looked up at most every 10s).
+# What matters is the terminal's background, but this script runs without a terminal to
+# ask. The installer asks it and saves the answer. Without one, go by Claude Code's theme;
+# for "auto" there, by COLORFGBG where the terminal sets it, else the macOS appearance
+# (looked up at most every 10s).
 theme="$CLAUDE_STATUSLINE_THEME"
+[ -z "$theme" ] && [ -r "$config_dir/statusline-theme" ] && read -r theme < "$config_dir/statusline-theme"
 if [ -z "$theme" ] && [ -r "$config_dir/settings.json" ]; then
     IFS= read -r -d '' settings_text < "$config_dir/settings.json"
     [[ "$settings_text" =~ \"theme\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && theme="${BASH_REMATCH[1]}"

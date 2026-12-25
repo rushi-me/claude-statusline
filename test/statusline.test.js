@@ -117,6 +117,11 @@ describe("statusline.sh", { concurrency: 6 }, () => {
       ["light", { CLAUDE_STATUSLINE_THEME: "dark" }, DARK],
       ["dark", { CLAUDE_STATUSLINE_THEME: "light" }, LIGHT],
     ];
+    h.write(".claude/settings.json", { theme: "dark" });
+    h.write(".claude/statusline-theme", "light\n");
+    assert.ok((await h.render()).stdout.startsWith(LIGHT), "the saved background beats /theme");
+    assert.ok((await h.render({}, { CLAUDE_STATUSLINE_THEME: "dark" })).stdout.startsWith(DARK));
+    fs.unlinkSync(h.file(".claude/statusline-theme"));
     for (const [theme, env, want] of cases) {
       h.write(".claude/settings.json", { theme });
       const { stdout, stderr } = await h.render({}, env);

@@ -32,14 +32,15 @@ Backups go to `~/.claude/statusline-backups/` with timestamped names and are nev
 ## Uninstall
 
 ```bash
-npx @rushi-me/claude-statusline --uninstall
+npx @rushi-me/claude-statusline uninstall
 ```
 
-Saves the current script as `statusline-<time>-uninstalled.sh`, then restores your original script and `statusLine` setting. If there was none, it removes both. A `statusLine` setting you changed after installing is left alone. Backups stay in `~/.claude/statusline-backups/`.
+Saves the current script as `statusline-<time>-uninstalled.sh`, then restores your original script and `statusLine` setting. If there was none, it removes both. A `statusLine` setting you changed after installing is left alone. Backups stay in `~/.claude/statusline-backups/`. A status line script this package didn't install is not touched.
 
 ## Requirements
 
-- [jq](https://jqlang.github.io/jq/)
+- macOS or Linux, and Node 18 or later for the installer
+- [jq](https://jqlang.github.io/jq/) 1.6 or later
 - curl (rate limit / extra usage data)
 - git (branch info)
 
@@ -71,10 +72,11 @@ Saves the current script as `statusline-<time>-uninstalled.sh`, then restores yo
 
 ## Notes
 
-- Renders in roughly 40ms. Stdin is parsed in a single `jq` call, and git info is cached for 5 seconds per session in `$TMPDIR/claude-statusline-$UID/`, so a new commit or branch switch can take up to 5 seconds to appear.
+- Renders in roughly 40ms. Stdin is parsed in a single `jq` call, and git info is cached for 5 seconds per session, so a new commit or branch switch can take up to 5 seconds to appear.
+- Git and usage data are cached in `$TMPDIR/claude-statusline-$UID/`, which only you can read. If another user already owns that folder, nothing is cached and the extra-usage fallback is off.
 - Cost is Claude Code's client-side estimate at list price; it may differ from your bill and resets on `/clear`.
-- With `CLAUDE_CONFIG_DIR` set, the extra-usage fallback reads only that folder's `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`), never the default account's keychain entry. On macOS, where logins live in the keychain, the extra-usage line may be missing there.
-- The extra-usage fallback calls `api.anthropic.com/api/oauth/usage`, an undocumented endpoint that may change.
+- With `CLAUDE_CONFIG_DIR` set to a folder other than `~/.claude`, the extra-usage fallback reads only that folder's `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`), never the default account's keychain entry. On macOS, where logins live in the keychain, the extra-usage line may be missing there.
+- The extra-usage fallback calls `api.anthropic.com/api/oauth/usage`, an undocumented endpoint that may change. Its figures are hidden once they are over an hour old.
 
 ## License
 

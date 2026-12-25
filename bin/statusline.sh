@@ -113,7 +113,7 @@ eval "$(printf '%s' "$input" | jq -r "$jq_defs"'
 ' 2>/dev/null)"
 
 if [ -z "$effort" ]; then
-    settings_path="$HOME/.claude/settings.json"
+    settings_path="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
     [ -f "$settings_path" ] && effort=$(jq -r '.effortLevel // empty' "$settings_path" 2>/dev/null)
 fi
 
@@ -278,10 +278,18 @@ if [ "$effort_cells" -gt 0 ]; then
 fi
 
 # ── Fallback: API call (cached) ────────────────────────
-cache_file="/tmp/claude/statusline-usage-cache.json"
+# A custom config dir can be another account: keep its usage data apart, and don't
+# read the default account's keychain entry for it.
+config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+usage_key=""
+if [ "${config_dir%/}" != "$HOME/.claude" ]; then
+    usage_key=$(printf '%s' "${config_dir%/}" | cksum)
+    usage_key="-${usage_key%% *}"
+fi
+cache_file="/tmp/claude/statusline-usage-cache${usage_key}.json"
 # Touched on every refresh attempt, successful or not. Throttling on the attempt
 # (not the cache) stops a failing API from being retried on every 1s render.
-attempt_file="/tmp/claude/statusline-usage-attempt"
+attempt_file="/tmp/claude/statusline-usage-attempt${usage_key}"
 cache_max_age=60
 [ -d /tmp/claude ] || mkdir -p /tmp/claude
 
@@ -296,15 +304,15 @@ if $needs_refresh; then
     token=""
     if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
         token="$CLAUDE_CODE_OAUTH_TOKEN"
-    elif command -v security >/dev/null 2>&1; then
+    elif [ -z "$usage_key" ] && command -v security >/dev/null 2>&1; then
         blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null)
         [ -n "$blob" ] && token=$(printf '%s' "$blob" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
     fi
     if [ -z "$token" ] || [ "$token" = "null" ]; then
-        creds_file="${HOME}/.claude/.credentials.json"
+        creds_file="${config_dir}/.credentials.json"
         [ -f "$creds_file" ] && token=$(jq -r '.claudeAiOauth.accessToken // empty' "$creds_file" 2>/dev/null)
     fi
-    if { [ -z "$token" ] || [ "$token" = "null" ]; } && command -v secret-tool >/dev/null 2>&1; then
+    if { [ -z "$token" ] || [ "$token" = "null" ]; } && [ -z "$usage_key" ] && command -v secret-tool >/dev/null 2>&1; then
         blob=$(timeout 2 secret-tool lookup service "Claude Code-credentials" 2>/dev/null)
         [ -n "$blob" ] && token=$(printf '%s' "$blob" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
     fi

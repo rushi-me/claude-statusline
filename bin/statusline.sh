@@ -65,6 +65,13 @@ set_abs_path() {
     abs_path="${abs_path:-/}"
 }
 
+# Makes text from outside (folder names) safe for the final printf %b: no escape
+# sequences, no control characters. Sets the named variable.
+set_plain() {
+    local text=${2//[[:cntrl:]]/}
+    printf -v "$1" '%s' "${text//\\/\\\\}"
+}
+
 # ── Config folder ───────────────────────────────────────
 # Worked out once, before any cd, so a relative CLAUDE_CONFIG_DIR means one place.
 # A custom folder can be another account: usage_key keeps its usage data apart and
@@ -164,13 +171,21 @@ cd -P "$cwd" 2>/dev/null && real_cwd=$PWD
 real_project="$project_dir"
 [ -n "$project_dir" ] && cd -P "$project_dir" 2>/dev/null && real_project=$PWD
 
+# ── Cache folder ────────────────────────────────────────
+# Private to this user. Without TMPDIR it sits in the shared /tmp, where someone else
+# could have made it first to read our files or link them elsewhere: then use no cache.
+cache_dir="${TMPDIR:-/tmp}"
+cache_dir="${cache_dir%/}/claude-statusline-${UID}"
+[ -d "$cache_dir" ] || mkdir -p -m 700 "$cache_dir" 2>/dev/null
+if [ ! -d "$cache_dir" ] || [ -L "$cache_dir" ] || [ ! -O "$cache_dir" ] || [ ! -w "$cache_dir" ]; then
+    cache_dir=""
+fi
+
 # ── Git: two calls, cached for 5s per session ───────────
 # Cache file lines: timestamp, cwd, toplevel, common dir, branch, short sha, dirty.
 git_top="" git_common="" git_head="" git_sha="" git_dirty=""
-cache_dir="${TMPDIR:-/tmp}"
-cache_dir="${cache_dir%/}/claude-statusline-${UID}"
 git_cache=""
-[ -n "$session_id" ] && git_cache="$cache_dir/git-${session_id//[^A-Za-z0-9_-]/}"
+[ -n "$cache_dir" ] && [ -n "$session_id" ] && git_cache="$cache_dir/git-${session_id//[^A-Za-z0-9_-]/}"
 git_fresh=false
 if [ -n "$git_cache" ] && [ -f "$git_cache" ]; then
     {
@@ -197,7 +212,6 @@ if ! $git_fresh; then
         done <<< "$(git -C "$cwd" --no-optional-locks status --porcelain=v2 -b 2>/dev/null)"
     fi
     if [ -n "$git_cache" ]; then
-        [ -d "$cache_dir" ] || mkdir -p -m 700 "$cache_dir" 2>/dev/null
         printf '%s\n' "$now" "$cwd" "$git_top" "$git_common" "$git_head" "$git_sha" "$git_dirty" \
             > "$git_cache" 2>/dev/null
     fi
@@ -241,7 +255,8 @@ if [ -n "$git_top" ]; then
         git_branch="$git_head"
     fi
     if [ ${#git_branch} -gt 30 ]; then
-        git_branch="${git_branch:0:29}…"
+        # jq counts characters in any locale; bash may count bytes and cut one in half.
+        git_branch=$(jq -rn --arg b "$git_branch" '$b | if length > 30 then .[0:29] + "…" else . end')
     fi
 fi
 
@@ -253,6 +268,11 @@ if [ -n "$project_dir" ]; then
         *) drift="${project_dir%/}"; drift="${drift##*/}" ;;
     esac
 fi
+
+set_plain model_name "$model_name"
+set_plain dir_label "$dir_label"
+set_plain git_branch "$git_branch"
+set_plain drift "$drift"
 
 line1="${blue}${model_name}${reset}"
 line1+="${sep}"
@@ -313,21 +333,21 @@ if [ "$effort_cells" -gt 0 ]; then
 fi
 
 # ── Fallback: API call (cached) ────────────────────────
-cache_file="/tmp/claude/statusline-usage-cache${usage_key}.json"
+cache_file="$cache_dir/usage${usage_key}.json"
 # Touched on every refresh attempt, successful or not. Throttling on the attempt
 # (not the cache) stops a failing API from being retried on every 1s render.
-attempt_file="/tmp/claude/statusline-usage-attempt${usage_key}"
+attempt_file="$cache_dir/usage-attempt${usage_key}"
 cache_max_age=60
-[ -d /tmp/claude ] || mkdir -p /tmp/claude
 
 needs_refresh=true
+[ -n "$cache_dir" ] || needs_refresh=false
 if [ -f "$attempt_file" ]; then
     attempt_mtime=$(stat -c %Y "$attempt_file" 2>/dev/null || stat -f %m "$attempt_file" 2>/dev/null)
     [ $(( now - ${attempt_mtime:-0} )) -lt "$cache_max_age" ] && needs_refresh=false
 fi
 
-if $needs_refresh; then
-    : > "$attempt_file" 2>/dev/null
+# If the attempt can't be recorded, make none: it would repeat on every render.
+if $needs_refresh && { : > "$attempt_file"; } 2>/dev/null; then
     token=""
     if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
         token="$CLAUDE_CODE_OAUTH_TOKEN"
@@ -345,33 +365,34 @@ if $needs_refresh; then
     fi
 
     if [ -n "$token" ] && [ "$token" != "null" ]; then
-        response=$(curl -s --max-time 5 \
+        # The token goes in on stdin: arguments show up in the process list.
+        response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -s --max-time 5 --config - \
             -H "Accept: application/json" \
             -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $token" \
             -H "anthropic-beta: oauth-2025-04-20" \
             -H "User-Agent: claude-code/${cc_version}" \
             "https://api.anthropic.com/api/oauth/usage" 2>/dev/null)
-        if [ -n "$response" ] && printf '%s' "$response" | jq -e '.five_hour' >/dev/null 2>&1; then
-            printf '%s\n' "$response" > "$cache_file"
-        fi
+        response=$(printf '%s' "$response" | jq -c --argjson now "$now" 'select(.five_hour) + {fetched_at: $now}' 2>/dev/null)
+        [ -n "$response" ] && printf '%s\n' "$response" > "$cache_file"
     fi
 fi
 
 # Read the cached usage response in one jq call. Its rate limits are used only when
-# stdin had none; extra usage always comes from here.
+# stdin had none; extra usage always comes from here. Figures over an hour old (refreshes
+# keep failing) and windows that have since reset are not shown.
 extra_enabled="false"
 use_api_rates=yes
 [ "$has_stdin_rates" = true ] && use_api_rates=no
-if [ -f "$cache_file" ]; then
+if [ -n "$cache_dir" ] && [ -f "$cache_file" ]; then
     eval "$(jq -r --argjson now "$now" --arg use_rates "$use_api_rates" "$jq_defs"'
         def iso_epoch: if . == null or . == "" then null
             else sub("\\.[0-9]+"; "") | sub("(\\+00:00|-00:00)$"; "Z") | (fromdateiso8601? // null) end;
-        (if $use_rates == "yes" then
-            {five_hour_pct: (.five_hour.utilization // 0 | round0),
-             seven_day_pct: (.seven_day.utilization // 0 | round0)}
-            + (.five_hour.resets_at | iso_epoch | reset_fields("five_hour"; "time"; $now))
-            + (.seven_day.resets_at | iso_epoch | reset_fields("seven_day"; "datetime"; $now))
+        def window($name; $style): (.resets_at | iso_epoch) as $reset
+            | if $reset != null and $reset <= $now then {}
+              else {($name + "_pct"): (.utilization // 0 | round0)} + ($reset | reset_fields($name; $style; $now)) end;
+        select((.fetched_at | num // 0) > $now - 3600)
+        | (if $use_rates == "yes" then
+            (.five_hour | window("five_hour"; "time")) + (.seven_day | window("seven_day"; "datetime"))
          else {} end)
         + (if .extra_usage.is_enabled == true then
             {extra_enabled: "true",

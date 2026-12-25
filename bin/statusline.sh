@@ -10,20 +10,6 @@ if [ -z "$input" ]; then
     exit 0
 fi
 
-# ── Colors ──────────────────────────────────────────────
-blue='\033[38;2;0;153;255m'
-orange='\033[38;2;255;176;85m'
-green='\033[38;2;0;175;80m'
-cyan='\033[38;2;86;182;194m'
-red='\033[38;2;255;85;85m'
-yellow='\033[38;2;230;200;0m'
-white='\033[38;2;220;220;220m'
-magenta='\033[38;2;180;140;255m'
-dim='\033[2m'
-reset='\033[0m'
-
-sep=" ${dim}│${reset} "
-
 # ── Helpers ─────────────────────────────────────────────
 # These set a variable instead of printing, so callers avoid $(...) subshells.
 
@@ -63,6 +49,13 @@ set_abs_path() {
         esac
     done
     abs_path="${abs_path:-/}"
+}
+
+# Makes text from outside (folder names) safe for the final printf %b: no escape
+# sequences, no control characters. Sets the named variable.
+set_plain() {
+    local text=${2//[[:cntrl:]]/}
+    printf -v "$1" '%s' "${text//\\/\\\\}"
 }
 
 # ── Config folder ───────────────────────────────────────
@@ -152,6 +145,80 @@ if [ -z "$effort" ]; then
     [ -f "$settings_path" ] && effort=$(jq -r '.effortLevel // empty' "$settings_path" 2>/dev/null)
 fi
 
+# ── Cache folder ────────────────────────────────────────
+# Private to this user. Without TMPDIR it sits in the shared /tmp, where someone else
+# could have made it first to read our files or link them elsewhere: then use no cache.
+cache_dir="${TMPDIR:-/tmp}"
+cache_dir="${cache_dir%/}/claude-statusline-${UID}"
+[ -d "$cache_dir" ] || mkdir -p -m 700 "$cache_dir" 2>/dev/null
+if [ ! -d "$cache_dir" ] || [ -L "$cache_dir" ] || [ ! -O "$cache_dir" ] || [ ! -w "$cache_dir" ]; then
+    cache_dir=""
+fi
+
+# ── Colors ──────────────────────────────────────────────
+# What matters is the terminal's background, but this script runs without a terminal to
+# ask. The installer asks it and saves the answer. Without one, go by Claude Code's theme;
+# for "auto" there, by COLORFGBG where the terminal sets it, else the macOS appearance
+# (looked up at most every 10s).
+theme="$CLAUDE_STATUSLINE_THEME"
+[ -z "$theme" ] && [ -r "$config_dir/statusline-theme" ] && read -r theme < "$config_dir/statusline-theme"
+if [ -z "$theme" ] && [ -r "$config_dir/settings.json" ]; then
+    IFS= read -r -d '' settings_text < "$config_dir/settings.json"
+    [[ "$settings_text" =~ \"theme\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && theme="${BASH_REMATCH[1]}"
+fi
+if [[ "$theme" == custom:* ]]; then
+    theme_file="$config_dir/themes/${theme#custom:}.json"
+    theme=dark
+    if [ -r "$theme_file" ]; then
+        IFS= read -r -d '' theme_text < "$theme_file"
+        [[ "$theme_text" =~ \"base\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && theme="${BASH_REMATCH[1]}"
+    fi
+fi
+if [ "$theme" = auto ]; then
+    theme=dark
+    if [ -n "$COLORFGBG" ]; then
+        case "${COLORFGBG##*;}" in 7|15) theme=light ;; esac
+    elif [[ "$OSTYPE" == darwin* ]]; then
+        c_ts="" c_theme=""
+        [ -n "$cache_dir" ] && [ -f "$cache_dir/appearance" ] && read -r c_ts c_theme < "$cache_dir/appearance"
+        if [ -n "$c_theme" ] && [ "$c_ts" -ge $(( now - 10 )) ] 2>/dev/null; then
+            theme="$c_theme"
+        else
+            # The key exists only in dark mode.
+            defaults read -g AppleInterfaceStyle >/dev/null 2>&1 || theme=light
+            [ -n "$cache_dir" ] && { echo "$now $theme" > "$cache_dir/appearance"; } 2>/dev/null
+        fi
+    fi
+fi
+
+reset='\033[0m'
+if [[ "$theme" == light* ]]; then
+    blue='\033[38;2;47;111;223m'
+    orange='\033[38;2;196;98;0m'
+    green='\033[38;2;46;139;87m'
+    cyan='\033[38;2;31;122;140m'
+    red='\033[38;2;214;48;48m'
+    yellow='\033[38;2;184;134;11m'
+    white='\033[38;2;107;107;107m'
+    magenta='\033[38;2;140;80;210m'
+    sky='\033[38;2;30;120;200m'
+    dim='\033[38;2;125;125;125m'
+    amber='200;130;0'  # end of the "max" effort gradient
+else
+    blue='\033[38;2;0;153;255m'
+    orange='\033[38;2;255;176;85m'
+    green='\033[38;2;0;175;80m'
+    cyan='\033[38;2;86;182;194m'
+    red='\033[38;2;255;85;85m'
+    yellow='\033[38;2;230;200;0m'
+    white='\033[38;2;220;220;220m'
+    magenta='\033[38;2;180;140;255m'
+    sky='\033[38;2;120;190;255m'
+    dim='\033[2m'
+    amber='255;175;50'
+fi
+sep=" ${dim}│${reset} "
+
 # ── LINE 1: Model │ Context (cost) │ Directory (branch) │ Session │ Effort ──
 set_pct_color "${pct_used:-0}"
 context_color="$pct_color"
@@ -167,10 +234,8 @@ real_project="$project_dir"
 # ── Git: two calls, cached for 5s per session ───────────
 # Cache file lines: timestamp, cwd, toplevel, common dir, branch, short sha, dirty.
 git_top="" git_common="" git_head="" git_sha="" git_dirty=""
-cache_dir="${TMPDIR:-/tmp}"
-cache_dir="${cache_dir%/}/claude-statusline-${UID}"
 git_cache=""
-[ -n "$session_id" ] && git_cache="$cache_dir/git-${session_id//[^A-Za-z0-9_-]/}"
+[ -n "$cache_dir" ] && [ -n "$session_id" ] && git_cache="$cache_dir/git-${session_id//[^A-Za-z0-9_-]/}"
 git_fresh=false
 if [ -n "$git_cache" ] && [ -f "$git_cache" ]; then
     {
@@ -197,7 +262,6 @@ if ! $git_fresh; then
         done <<< "$(git -C "$cwd" --no-optional-locks status --porcelain=v2 -b 2>/dev/null)"
     fi
     if [ -n "$git_cache" ]; then
-        [ -d "$cache_dir" ] || mkdir -p -m 700 "$cache_dir" 2>/dev/null
         printf '%s\n' "$now" "$cwd" "$git_top" "$git_common" "$git_head" "$git_sha" "$git_dirty" \
             > "$git_cache" 2>/dev/null
     fi
@@ -241,7 +305,8 @@ if [ -n "$git_top" ]; then
         git_branch="$git_head"
     fi
     if [ ${#git_branch} -gt 30 ]; then
-        git_branch="${git_branch:0:29}…"
+        # jq counts characters in any locale; bash may count bytes and cut one in half.
+        git_branch=$(jq -rn --arg b "$git_branch" '$b | if length > 30 then .[0:29] + "…" else . end')
     fi
 fi
 
@@ -253,6 +318,11 @@ if [ -n "$project_dir" ]; then
         *) drift="${project_dir%/}"; drift="${drift##*/}" ;;
     esac
 fi
+
+set_plain model_name "$model_name"
+set_plain dir_label "$dir_label"
+set_plain git_branch "$git_branch"
+set_plain drift "$drift"
 
 line1="${blue}${model_name}${reset}"
 line1+="${sep}"
@@ -287,7 +357,7 @@ if [ "$effort_cells" -gt 0 ]; then
         xhigh)
             effort_gradient=('140;110;255' '170;110;245' '200;105;230' '230;100;210') ;;
         max)
-            effort_gradient=('235;90;200' '250;95;140' '255;125;80' '255;175;50') ;;
+            effort_gradient=('235;90;200' '250;95;140' '255;125;80' "$amber") ;;
         *)
             effort_gradient=() ;;
     esac
@@ -298,7 +368,7 @@ if [ "$effort_cells" -gt 0 ]; then
     else
         case "$effort" in
             high)   effort_color="$magenta" ;;
-            medium) effort_color='\033[38;2;120;190;255m' ;;  # sky blue
+            medium) effort_color="$sky" ;;
             *)      effort_color="$dim" ;;
         esac
         effort_meter="${effort_color}"
@@ -313,21 +383,21 @@ if [ "$effort_cells" -gt 0 ]; then
 fi
 
 # ── Fallback: API call (cached) ────────────────────────
-cache_file="/tmp/claude/statusline-usage-cache${usage_key}.json"
+cache_file="$cache_dir/usage${usage_key}.json"
 # Touched on every refresh attempt, successful or not. Throttling on the attempt
 # (not the cache) stops a failing API from being retried on every 1s render.
-attempt_file="/tmp/claude/statusline-usage-attempt${usage_key}"
+attempt_file="$cache_dir/usage-attempt${usage_key}"
 cache_max_age=60
-[ -d /tmp/claude ] || mkdir -p /tmp/claude
 
 needs_refresh=true
+[ -n "$cache_dir" ] || needs_refresh=false
 if [ -f "$attempt_file" ]; then
     attempt_mtime=$(stat -c %Y "$attempt_file" 2>/dev/null || stat -f %m "$attempt_file" 2>/dev/null)
     [ $(( now - ${attempt_mtime:-0} )) -lt "$cache_max_age" ] && needs_refresh=false
 fi
 
-if $needs_refresh; then
-    : > "$attempt_file" 2>/dev/null
+# If the attempt can't be recorded, make none: it would repeat on every render.
+if $needs_refresh && { : > "$attempt_file"; } 2>/dev/null; then
     token=""
     if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
         token="$CLAUDE_CODE_OAUTH_TOKEN"
@@ -345,34 +415,41 @@ if $needs_refresh; then
     fi
 
     if [ -n "$token" ] && [ "$token" != "null" ]; then
-        response=$(curl -s --max-time 5 \
+        # The token goes in on stdin: arguments show up in the process list.
+        response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -s --max-time 5 --config - \
             -H "Accept: application/json" \
             -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $token" \
             -H "anthropic-beta: oauth-2025-04-20" \
             -H "User-Agent: claude-code/${cc_version}" \
             "https://api.anthropic.com/api/oauth/usage" 2>/dev/null)
-        if [ -n "$response" ] && printf '%s' "$response" | jq -e '.five_hour' >/dev/null 2>&1; then
-            printf '%s\n' "$response" > "$cache_file"
-        fi
+        response=$(printf '%s' "$response" | jq -c --argjson now "$now" 'select(.five_hour) + {fetched_at: $now}' 2>/dev/null)
+        [ -n "$response" ] && printf '%s\n' "$response" > "$cache_file"
     fi
 fi
 
 # Read the cached usage response in one jq call. Its rate limits are used only when
-# stdin had none; extra usage always comes from here.
+# stdin had none; the per-model limit and extra usage always come from here. Figures over an hour old (refreshes
+# keep failing) and windows that have since reset are not shown.
 extra_enabled="false"
 use_api_rates=yes
 [ "$has_stdin_rates" = true ] && use_api_rates=no
-if [ -f "$cache_file" ]; then
+if [ -n "$cache_dir" ] && [ -f "$cache_file" ]; then
     eval "$(jq -r --argjson now "$now" --arg use_rates "$use_api_rates" "$jq_defs"'
         def iso_epoch: if . == null or . == "" then null
             else sub("\\.[0-9]+"; "") | sub("(\\+00:00|-00:00)$"; "Z") | (fromdateiso8601? // null) end;
-        (if $use_rates == "yes" then
-            {five_hour_pct: (.five_hour.utilization // 0 | round0),
-             seven_day_pct: (.seven_day.utilization // 0 | round0)}
-            + (.five_hour.resets_at | iso_epoch | reset_fields("five_hour"; "time"; $now))
-            + (.seven_day.resets_at | iso_epoch | reset_fields("seven_day"; "datetime"; $now))
+        def window($name; $style): (.resets_at | iso_epoch) as $reset
+            | if $reset != null and $reset <= $now then {}
+              else {($name + "_pct"): (.utilization // 0 | round0)} + ($reset | reset_fields($name; $style; $now)) end;
+        select((.fetched_at | num // 0) > $now - 3600)
+        | (if $use_rates == "yes" then
+            (.five_hour | window("five_hour"; "time")) + (.seven_day | window("seven_day"; "datetime"))
          else {} end)
+        # A weekly limit for one model (such as Fable). Only this response has it.
+        + ([.limits[]? | select(.kind == "weekly_scoped" and .scope.model.display_name != null)][0]
+           | if . == null then {} else
+             (.scope.model.display_name | ascii_downcase | .[0:7]) as $label
+             | (.utilization = .percent | window("scoped"; "datetime"))
+             | if has("scoped_pct") then . + {scoped_label: $label} else . end end)
         + (if .extra_usage.is_enabled == true then
             {extra_enabled: "true",
              extra_pct: (.extra_usage.utilization // 0 | round0),
@@ -409,6 +486,19 @@ if [ -n "$seven_day_pct" ]; then
     rate_lines+="${white}weekly${reset}  ${bar} ${pct_color}${seven_day_pct_fmt}%${reset}"
     [ -n "$seven_day_reset" ] && rate_lines+=" ${dim}⟳${reset} ${white}${seven_day_reset}${reset}"
     [ -n "$seven_day_left" ] && rate_lines+=" ${dim}· ${seven_day_left}${reset}"
+fi
+
+if [ -n "$scoped_pct" ]; then
+    set_bar "$scoped_pct" "$bar_width"
+    set_pct_color "$scoped_pct"
+    set_plain scoped_label "$scoped_label"
+    printf -v scoped_label "%-7s" "$scoped_label"
+    printf -v scoped_pct_fmt "%3d" "$scoped_pct"
+
+    [ -n "$rate_lines" ] && rate_lines+="\n"
+    rate_lines+="${white}${scoped_label}${reset} ${bar} ${pct_color}${scoped_pct_fmt}%${reset}"
+    [ -n "$scoped_reset" ] && rate_lines+=" ${dim}⟳${reset} ${white}${scoped_reset}${reset}"
+    [ -n "$scoped_left" ] && rate_lines+=" ${dim}· ${scoped_left}${reset}"
 fi
 
 if [ "$extra_enabled" = "true" ]; then

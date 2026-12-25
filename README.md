@@ -32,14 +32,29 @@ Backups go to `~/.claude/statusline-backups/` with timestamped names and are nev
 ## Uninstall
 
 ```bash
-npx @rushi-me/claude-statusline --uninstall
+npx @rushi-me/claude-statusline uninstall
 ```
 
-Saves the current script as `statusline-<time>-uninstalled.sh`, then restores your original script and `statusLine` setting. If there was none, it removes both. A `statusLine` setting you changed after installing is left alone. Backups stay in `~/.claude/statusline-backups/`.
+Saves the current script as `statusline-<time>-uninstalled.sh`, then restores your original script and `statusLine` setting. If there was none, it removes both. A `statusLine` setting you changed after installing is left alone. Backups stay in `~/.claude/statusline-backups/`. A status line script this package didn't install is not touched.
+
+## Theme
+
+There are two sets of colors, for light and dark backgrounds. The installer asks your terminal for its background and saves the match. If you change your terminal's colors later:
+
+```bash
+npx @rushi-me/claude-statusline theme         # ask the terminal again
+npx @rushi-me/claude-statusline theme light   # or dark
+npx @rushi-me/claude-statusline theme auto    # follow Claude Code's /theme
+```
+
+Changes show at the next refresh. The status line itself can't see the background, because Claude Code runs it without access to the terminal, so it won't switch by itself when your terminal does.
+
+If the terminal doesn't answer, colors follow `/theme`. When that is `auto`, they follow `COLORFGBG` if your terminal sets it, otherwise the macOS appearance, otherwise dark. To use different colors in one terminal, set `CLAUDE_STATUSLINE_THEME` to `light` or `dark` there.
 
 ## Requirements
 
-- [jq](https://jqlang.github.io/jq/)
+- macOS or Linux, and Node 18 or later for the installer
+- [jq](https://jqlang.github.io/jq/) 1.6 or later
 - curl (rate limit / extra usage data)
 - git (branch info)
 
@@ -53,6 +68,9 @@ Saves the current script as `statusline-<time>-uninstalled.sh`, then restores yo
 - Removed the `⚡` skip-permissions marker (it cost up to 12 `ps` calls per render and only saw the launch flag).
 - Context widget shows tokens used / window size plus estimated session cost (`● 203k/1M (~$1.23)`) instead of a percentage. Colour still reflects fill level. The circle blinks between empty and filled (`○ ●`), one frame per second.
 - Shows a `spend` bar when running behind a Claude apps gateway with a spend limit (`rate_limits.spend_limit`).
+
+- Colors for light and dark themes, matched to your terminal's background (see [Theme](#theme)).
+- Shows the weekly limit for a single model, such as Fable, when your plan has one.
 
 **Installer**
 - Backups are timestamped in `~/.claude/statusline-backups/` and never overwritten. Upstream keeps a single `statusline.sh.bak` that each install replaces.
@@ -71,10 +89,11 @@ Saves the current script as `statusline-<time>-uninstalled.sh`, then restores yo
 
 ## Notes
 
-- Renders in roughly 40ms. Stdin is parsed in a single `jq` call, and git info is cached for 5 seconds per session in `$TMPDIR/claude-statusline-$UID/`, so a new commit or branch switch can take up to 5 seconds to appear.
+- Renders in roughly 40ms. Stdin is parsed in a single `jq` call, and git info is cached for 5 seconds per session, so a new commit or branch switch can take up to 5 seconds to appear.
+- Git and usage data are cached in `$TMPDIR/claude-statusline-$UID/`, which only you can read. If another user already owns that folder, nothing is cached and the extra-usage fallback is off.
 - Cost is Claude Code's client-side estimate at list price; it may differ from your bill and resets on `/clear`.
-- With `CLAUDE_CONFIG_DIR` set, the extra-usage fallback reads only that folder's `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`), never the default account's keychain entry. On macOS, where logins live in the keychain, the extra-usage line may be missing there.
-- The extra-usage fallback calls `api.anthropic.com/api/oauth/usage`, an undocumented endpoint that may change.
+- With `CLAUDE_CONFIG_DIR` set to a folder other than `~/.claude`, the extra-usage fallback reads only that folder's `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`), never the default account's keychain entry. On macOS, where logins live in the keychain, the extra-usage line may be missing there.
+- The extra-usage fallback calls `api.anthropic.com/api/oauth/usage`, an undocumented endpoint that may change. Its figures are hidden once they are over an hour old.
 
 ## License
 

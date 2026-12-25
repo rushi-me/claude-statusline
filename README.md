@@ -37,6 +37,10 @@ npx @rushi-me/claude-statusline uninstall
 
 Saves the current script as `statusline-<time>-uninstalled.sh`, then restores your original script and `statusLine` setting. If there was none, it removes both. A `statusLine` setting you changed after installing is left alone. Backups stay in `~/.claude/statusline-backups/`. A status line script this package didn't install is not touched.
 
+## Theme
+
+Colors follow the theme you picked with `/theme`: light, dark, or a custom theme's base. With `auto`, the status line uses `COLORFGBG` if your terminal sets it, otherwise the macOS appearance, otherwise dark. A script can't see the terminal's real background, so if `auto` guesses wrong, set `CLAUDE_STATUSLINE_THEME` to `light` or `dark` in your shell or in `env` in `settings.json`.
+
 ## Requirements
 
 - macOS or Linux, and Node 18 or later for the installer
@@ -54,6 +58,9 @@ Saves the current script as `statusline-<time>-uninstalled.sh`, then restores yo
 - Removed the `⚡` skip-permissions marker (it cost up to 12 `ps` calls per render and only saw the launch flag).
 - Context widget shows tokens used / window size plus estimated session cost (`● 203k/1M (~$1.23)`) instead of a percentage. Colour still reflects fill level. The circle blinks between empty and filled (`○ ●`), one frame per second.
 - Shows a `spend` bar when running behind a Claude apps gateway with a spend limit (`rate_limits.spend_limit`).
+
+- Colors for light and dark themes, following Claude Code's `/theme` (see [Theme](#theme)).
+- Shows the weekly limit for a single model, such as Fable, when your plan has one.
 
 **Installer**
 - Backups are timestamped in `~/.claude/statusline-backups/` and never overwritten. Upstream keeps a single `statusline.sh.bak` that each install replaces.

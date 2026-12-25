@@ -21,6 +21,8 @@ Or straight from GitHub: `npx github:rushi-me/claude-statusline`
 
 Installs the script to `~/.claude/statusline.sh` and sets `statusLine` in `~/.claude/settings.json` (with `refreshInterval: 1`). Restart Claude Code afterwards.
 
+With `CLAUDE_CONFIG_DIR` set, everything goes in that folder instead of `~/.claude`; run the installer once per config folder. A symlinked `settings.json` stays a symlink.
+
 Backups go to `~/.claude/statusline-backups/` with timestamped names and are never overwritten:
 
 - On first install, your existing statusline script is saved as `statusline-<time>-original.sh`, and your previous `statusLine` setting is recorded in `install.json`.
@@ -71,6 +73,7 @@ Saves the current script as `statusline-<time>-uninstalled.sh`, then restores yo
 
 - Renders in roughly 40ms. Stdin is parsed in a single `jq` call, and git info is cached for 5 seconds per session in `$TMPDIR/claude-statusline-$UID/`, so a new commit or branch switch can take up to 5 seconds to appear.
 - Cost is Claude Code's client-side estimate at list price; it may differ from your bill and resets on `/clear`.
+- With `CLAUDE_CONFIG_DIR` set, the extra-usage fallback reads only that folder's `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`), never the default account's keychain entry. On macOS, where logins live in the keychain, the extra-usage line may be missing there.
 - The extra-usage fallback calls `api.anthropic.com/api/oauth/usage`, an undocumented endpoint that may change.
 
 ## License

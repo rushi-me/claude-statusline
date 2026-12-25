@@ -90,6 +90,52 @@ describe("statusline.sh", { concurrency: 6 }, () => {
     assert.match(out, /weekly.*17%/);
   });
 
+  test("shows the weekly limit for one model, until it resets", async (t) => {
+    const h = makeHome(t);
+    const limit = (resets_at) => ({ kind: "weekly_scoped", percent: 62, resets_at, scope: { model: { display_name: "Fable" } } });
+    h.write("response", usage({ limits: [{ kind: "session", percent: 9 }, limit(iso(86400))] }));
+    assert.match(plain((await h.render({}, TOKEN)).stdout), /weekly  .*17%.*\nfable   ●{6}○{4}  62% ⟳/);
+    const now = Math.floor(Date.now() / 1000);
+    h.write(`${cache}/usage.json`, { ...usage({ limits: [limit(iso(-60))] }), fetched_at: now });
+    assert.doesNotMatch(plain((await h.render({}, TOKEN)).stdout), /fable/);
+  });
+
+  test("colors follow the theme", async (t) => {
+    const h = makeHome(t);
+    h.write(".claude/themes/paper.json", { name: "Paper", base: "light" });
+    const LIGHT = "\x1b[38;2;47;111;223mOpus";
+    const DARK = "\x1b[38;2;0;153;255mOpus";
+    const cases = [
+      [undefined, {}, DARK],
+      ["dark", {}, DARK],
+      ["light", {}, LIGHT],
+      ["light-daltonized", {}, LIGHT],
+      ["custom:paper", {}, LIGHT],
+      ["custom:missing", {}, DARK],
+      ["auto", { COLORFGBG: "0;15" }, LIGHT],
+      ["auto", { COLORFGBG: "15;0" }, DARK],
+      ["light", { CLAUDE_STATUSLINE_THEME: "dark" }, DARK],
+      ["dark", { CLAUDE_STATUSLINE_THEME: "light" }, LIGHT],
+    ];
+    for (const [theme, env, want] of cases) {
+      h.write(".claude/settings.json", { theme });
+      const { stdout, stderr } = await h.render({}, env);
+      assert.ok(stdout.startsWith(want), `${theme} ${JSON.stringify(env)}: ${JSON.stringify(stdout.slice(0, 40))}`);
+      assert.equal(stderr, "");
+    }
+  });
+
+  test("auto follows the macOS appearance, looked up once per 10s", { skip: process.platform !== "darwin" }, async (t) => {
+    const h = makeHome(t);
+    h.stub("defaults", `echo x >>"${h.file("defaults-calls")}"; [ -f "${h.file("os-dark")}" ]`);
+    h.write(".claude/settings.json", { theme: "auto" });
+    for (let i = 0; i < 2; i++) assert.match((await h.render()).stdout, /^\x1b\[38;2;47;111;223m/);
+    assert.equal(h.read("defaults-calls"), "x\n");
+    h.write("os-dark", "");
+    fs.unlinkSync(h.file(cache, "appearance"));
+    assert.match((await h.render()).stdout, /^\x1b\[38;2;0;153;255m/);
+  });
+
   test("folder names can't add escape codes or lines", async (t) => {
     const h = makeHome(t);
     for (const name of ["a\\x1b[31mb\\nc", "a\x1b[31mb\nc"]) {

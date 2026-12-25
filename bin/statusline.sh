@@ -10,20 +10,6 @@ if [ -z "$input" ]; then
     exit 0
 fi
 
-# ── Colors ──────────────────────────────────────────────
-blue='\033[38;2;0;153;255m'
-orange='\033[38;2;255;176;85m'
-green='\033[38;2;0;175;80m'
-cyan='\033[38;2;86;182;194m'
-red='\033[38;2;255;85;85m'
-yellow='\033[38;2;230;200;0m'
-white='\033[38;2;220;220;220m'
-magenta='\033[38;2;180;140;255m'
-dim='\033[2m'
-reset='\033[0m'
-
-sep=" ${dim}│${reset} "
-
 # ── Helpers ─────────────────────────────────────────────
 # These set a variable instead of printing, so callers avoid $(...) subshells.
 
@@ -159,6 +145,78 @@ if [ -z "$effort" ]; then
     [ -f "$settings_path" ] && effort=$(jq -r '.effortLevel // empty' "$settings_path" 2>/dev/null)
 fi
 
+# ── Cache folder ────────────────────────────────────────
+# Private to this user. Without TMPDIR it sits in the shared /tmp, where someone else
+# could have made it first to read our files or link them elsewhere: then use no cache.
+cache_dir="${TMPDIR:-/tmp}"
+cache_dir="${cache_dir%/}/claude-statusline-${UID}"
+[ -d "$cache_dir" ] || mkdir -p -m 700 "$cache_dir" 2>/dev/null
+if [ ! -d "$cache_dir" ] || [ -L "$cache_dir" ] || [ ! -O "$cache_dir" ] || [ ! -w "$cache_dir" ]; then
+    cache_dir=""
+fi
+
+# ── Colors ──────────────────────────────────────────────
+# Follows Claude Code's own theme setting. "auto" there means the terminal's background,
+# which a script can't ask for, so use the nearest signs of it: COLORFGBG where the
+# terminal sets it, else the macOS appearance (looked up at most every 10s).
+theme="$CLAUDE_STATUSLINE_THEME"
+if [ -z "$theme" ] && [ -r "$config_dir/settings.json" ]; then
+    IFS= read -r -d '' settings_text < "$config_dir/settings.json"
+    [[ "$settings_text" =~ \"theme\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && theme="${BASH_REMATCH[1]}"
+fi
+if [[ "$theme" == custom:* ]]; then
+    theme_file="$config_dir/themes/${theme#custom:}.json"
+    theme=dark
+    if [ -r "$theme_file" ]; then
+        IFS= read -r -d '' theme_text < "$theme_file"
+        [[ "$theme_text" =~ \"base\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && theme="${BASH_REMATCH[1]}"
+    fi
+fi
+if [ "$theme" = auto ]; then
+    theme=dark
+    if [ -n "$COLORFGBG" ]; then
+        case "${COLORFGBG##*;}" in 7|15) theme=light ;; esac
+    elif [[ "$OSTYPE" == darwin* ]]; then
+        c_ts="" c_theme=""
+        [ -n "$cache_dir" ] && [ -f "$cache_dir/appearance" ] && read -r c_ts c_theme < "$cache_dir/appearance"
+        if [ -n "$c_theme" ] && [ "$c_ts" -ge $(( now - 10 )) ] 2>/dev/null; then
+            theme="$c_theme"
+        else
+            # The key exists only in dark mode.
+            defaults read -g AppleInterfaceStyle >/dev/null 2>&1 || theme=light
+            [ -n "$cache_dir" ] && { echo "$now $theme" > "$cache_dir/appearance"; } 2>/dev/null
+        fi
+    fi
+fi
+
+reset='\033[0m'
+if [[ "$theme" == light* ]]; then
+    blue='\033[38;2;47;111;223m'
+    orange='\033[38;2;196;98;0m'
+    green='\033[38;2;46;139;87m'
+    cyan='\033[38;2;31;122;140m'
+    red='\033[38;2;214;48;48m'
+    yellow='\033[38;2;184;134;11m'
+    white='\033[38;2;107;107;107m'
+    magenta='\033[38;2;140;80;210m'
+    sky='\033[38;2;30;120;200m'
+    dim='\033[38;2;125;125;125m'
+    amber='200;130;0'  # end of the "max" effort gradient
+else
+    blue='\033[38;2;0;153;255m'
+    orange='\033[38;2;255;176;85m'
+    green='\033[38;2;0;175;80m'
+    cyan='\033[38;2;86;182;194m'
+    red='\033[38;2;255;85;85m'
+    yellow='\033[38;2;230;200;0m'
+    white='\033[38;2;220;220;220m'
+    magenta='\033[38;2;180;140;255m'
+    sky='\033[38;2;120;190;255m'
+    dim='\033[2m'
+    amber='255;175;50'
+fi
+sep=" ${dim}│${reset} "
+
 # ── LINE 1: Model │ Context (cost) │ Directory (branch) │ Session │ Effort ──
 set_pct_color "${pct_used:-0}"
 context_color="$pct_color"
@@ -170,16 +228,6 @@ real_cwd="$cwd"
 cd -P "$cwd" 2>/dev/null && real_cwd=$PWD
 real_project="$project_dir"
 [ -n "$project_dir" ] && cd -P "$project_dir" 2>/dev/null && real_project=$PWD
-
-# ── Cache folder ────────────────────────────────────────
-# Private to this user. Without TMPDIR it sits in the shared /tmp, where someone else
-# could have made it first to read our files or link them elsewhere: then use no cache.
-cache_dir="${TMPDIR:-/tmp}"
-cache_dir="${cache_dir%/}/claude-statusline-${UID}"
-[ -d "$cache_dir" ] || mkdir -p -m 700 "$cache_dir" 2>/dev/null
-if [ ! -d "$cache_dir" ] || [ -L "$cache_dir" ] || [ ! -O "$cache_dir" ] || [ ! -w "$cache_dir" ]; then
-    cache_dir=""
-fi
 
 # ── Git: two calls, cached for 5s per session ───────────
 # Cache file lines: timestamp, cwd, toplevel, common dir, branch, short sha, dirty.
@@ -307,7 +355,7 @@ if [ "$effort_cells" -gt 0 ]; then
         xhigh)
             effort_gradient=('140;110;255' '170;110;245' '200;105;230' '230;100;210') ;;
         max)
-            effort_gradient=('235;90;200' '250;95;140' '255;125;80' '255;175;50') ;;
+            effort_gradient=('235;90;200' '250;95;140' '255;125;80' "$amber") ;;
         *)
             effort_gradient=() ;;
     esac
@@ -318,7 +366,7 @@ if [ "$effort_cells" -gt 0 ]; then
     else
         case "$effort" in
             high)   effort_color="$magenta" ;;
-            medium) effort_color='\033[38;2;120;190;255m' ;;  # sky blue
+            medium) effort_color="$sky" ;;
             *)      effort_color="$dim" ;;
         esac
         effort_meter="${effort_color}"
@@ -378,7 +426,7 @@ if $needs_refresh && { : > "$attempt_file"; } 2>/dev/null; then
 fi
 
 # Read the cached usage response in one jq call. Its rate limits are used only when
-# stdin had none; extra usage always comes from here. Figures over an hour old (refreshes
+# stdin had none; the per-model limit and extra usage always come from here. Figures over an hour old (refreshes
 # keep failing) and windows that have since reset are not shown.
 extra_enabled="false"
 use_api_rates=yes
@@ -394,6 +442,12 @@ if [ -n "$cache_dir" ] && [ -f "$cache_file" ]; then
         | (if $use_rates == "yes" then
             (.five_hour | window("five_hour"; "time")) + (.seven_day | window("seven_day"; "datetime"))
          else {} end)
+        # A weekly limit for one model (such as Fable). Only this response has it.
+        + ([.limits[]? | select(.kind == "weekly_scoped" and .scope.model.display_name != null)][0]
+           | if . == null then {} else
+             (.scope.model.display_name | ascii_downcase | .[0:7]) as $label
+             | (.utilization = .percent | window("scoped"; "datetime"))
+             | if has("scoped_pct") then . + {scoped_label: $label} else . end end)
         + (if .extra_usage.is_enabled == true then
             {extra_enabled: "true",
              extra_pct: (.extra_usage.utilization // 0 | round0),
@@ -430,6 +484,19 @@ if [ -n "$seven_day_pct" ]; then
     rate_lines+="${white}weekly${reset}  ${bar} ${pct_color}${seven_day_pct_fmt}%${reset}"
     [ -n "$seven_day_reset" ] && rate_lines+=" ${dim}⟳${reset} ${white}${seven_day_reset}${reset}"
     [ -n "$seven_day_left" ] && rate_lines+=" ${dim}· ${seven_day_left}${reset}"
+fi
+
+if [ -n "$scoped_pct" ]; then
+    set_bar "$scoped_pct" "$bar_width"
+    set_pct_color "$scoped_pct"
+    set_plain scoped_label "$scoped_label"
+    printf -v scoped_label "%-7s" "$scoped_label"
+    printf -v scoped_pct_fmt "%3d" "$scoped_pct"
+
+    [ -n "$rate_lines" ] && rate_lines+="\n"
+    rate_lines+="${white}${scoped_label}${reset} ${bar} ${pct_color}${scoped_pct_fmt}%${reset}"
+    [ -n "$scoped_reset" ] && rate_lines+=" ${dim}⟳${reset} ${white}${scoped_reset}${reset}"
+    [ -n "$scoped_left" ] && rate_lines+=" ${dim}· ${scoped_left}${reset}"
 fi
 
 if [ "$extra_enabled" = "true" ]; then
